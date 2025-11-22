@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover"/>
+<title>Assistant Relevé — WebAR (Prototype)</title>
+
+<!-- jsPDF pour export PDF -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+  :root{
+    --accent:#0078d4;
+    --bg:#0f1720;
+    --panel:#ffffff;
+    --muted:#94a3b8;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,Arial,Helvetica;background:var(--bg);color:#111}
+  #app{height:100%;display:flex;flex-direction:column}
+  .camera-wrap{position:relative;flex:1;background:#000;overflow:hidden}
+  video#camera{width:100%;height:100%;object-fit:cover}
+  svg#overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+  .topbar{position:absolute;left:8px;top:8px;z-index:50;display:flex;gap:8px;flex-direction:row}
+  .btn{background:var(--panel);padding:8px 12px;border-radius:10px;box-shadow:0 2px 8px rgba(0,0,0,0.35);font-weight:600}
+  .small{font-size:0.85rem;color:var(--muted)}
+  .panel-bottom{position:absolute;left:8px;right:8px;bottom:12px;z-index:50;display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+  .control{background:rgba(255,255,255,0.95);padding:10px;border-radius:10px;color:#111;min-width:160px}
+  .category-btn{display:flex;gap:6px;align-items:center;padding:8px;border-radius:8px;border:1px solid rgba(0,0,0,0.06);cursor:pointer}
+  .category-btn.active{background:var(--accent);color:#fff}
+  #anchors{pointer-events:all}
+  .anchor{fill:var(--accent);stroke:#fff;stroke-width:2;pointer-events:auto;cursor:grab}
+  .anchor-label{font-size:14px;fill:#fff}
+  /* modal / form */
+  .modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:92%;max-width:480px;background:#fff;border-radius:12px;padding:14px;z-index:120;box-shadow:0 20px 60px rgba(2,6,23,0.6)}
+  .hidden{display:none}
+  label{display:block;font-weight:700;margin-top:8px}
+  input[type=text], input[type=number], select, textarea{width:100%;padding:8px;border-radius:8px;border:1px solid #ddd;margin-top:6px}
+  .row{display:flex;gap:8px}
+  .row .col{flex:1}
+  .form-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  .chip{background:#eef2ff;padding:6px 8px;border-radius:999px;font-weight:600}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="camera-wrap">
+    <video id="camera" autoplay playsinline muted></video>
+
+    <svg id="overlay" viewBox="0 0 1000 2000" preserveAspectRatio="xMidYMid slice">
+      <!-- anchors -->
+      <g id="anchors"></g>
+    </svg>
+
+    <div class="topbar">
+      <div class="btn" id="toggleCam">🔁 Caméra</div>
+      <div class="btn" id="btnHelp">ℹ️ Aide</div>
+    </div>
+
+    <div class="panel-bottom">
+      <div class="control" style="flex:1;min-width:220px">
+        <div class="small">Choix catégorie</div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <div class="category-btn active" data-cat="Porte">🚪 Porte</div>
+          <div class="category-btn" data-cat="Fenêtre">🪟 Fenêtre</div>
+          <div class="category-btn" data-cat="Mur">🧱 Mur</div>
+          <div class="category-btn" data-cat="Sol">🪵 Sol</div>
+          <div class="category-btn" data-cat="Plafond">🔌 Plafond</div>
+        </div>
+        <div class="small" style="margin-top:8px">Touchez l'écran sur l'élément visé pour ouvrir la fiche.</div>
+      </div>
+
+      <div class="control" style="width:240px">
+        <div class="small">Actions</div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="clearAll">Effacer tout</button>
+          <button class="btn" id="exportJson">JSON</button>
+          <button class="btn" id="exportPdf">PDF</button>
+        </div>
+      </div>
+
+      <div class="control" style="width:220px">
+        <div class="small">Relevés enregistrés</div>
+        <div id="listCount" style="margin-top:8px;font-weight:700">0 éléments</div>
+      </div>
+    </div>
+
+    <!-- Modal formulaire -->
+    <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div style="display:flex;gap:8px;align-items:center;justify-content:space-between">
+        <div style="display:flex;gap:8px;align-items:center">
+          <div id="modalIcon" style="font-size:22px"></div>
+          <div id="modalTitle" style="font-weight:800">Fiche</div>
+        </div>
+        <div><span class="chip" id="chipPos">P1</span></div>
+      </div>
+
+      <form id="form">
+        <!-- dynamic fields will be inserted here -->
+        <div id="fieldsContainer"></div>
+
+        <div class="form-actions">
+          <button type="button" class="btn" id="btnDelete">Supprimer</button>
+          <button type="button" class="btn" id="btnCancel">Annuler</button>
+          <button type="submit" class="btn" style="background:var(--accent);color:#fff">Enregistrer</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Aide -->
+    <div id="help" class="modal hidden" style="max-width:640px">
+      <h3>Mode d'emploi rapide</h3>
+      <ul>
+        <li>Choisir la catégorie (porte, fenêtre, ...)</li>
+        <li>Toucher l'écran sur l'élément visé → remplir la fiche avec les infos relevées (à la main)</li>
+        <li>Répéter pour chaque élément</li>
+        <li>Exporter en JSON ou PDF</li>
+      </ul>
+      <div style="display:flex;justify-content:flex-end;margin-top:10px">
+        <button class="btn" id="closeHelp">OK</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+/* ========= Données des champs par catégorie (ta liste) ========= */
+const CATEGORY_FIELDS = {
+  "Porte": [
+    {id:'largeur', label:'Largeur (m)', type:'number', step:'0.01'},
+    {id:'hauteur', label:'Hauteur (m)', type:'number', step:'0.01'},
+    {id:'epaisseur', label:"Épaisseur cloison (mm)", type:'number', step:'1'},
+    {id:'sens', label:"Sens d'ouverture", type:'select', options:['Tournant vers la droite','Tournant vers la gauche','Coulissante','Battante']},
+    {id:'type', label:"Type (vitrée / pleine) et matériau", type:'text'}
+  ],
+  "Fenêtre": [
+    {id:'largeur', label:'Largeur (m)', type:'number', step:'0.01'},
+    {id:'hauteur', label:'Hauteur (m)', type:'number', step:'0.01'},
+    {id:'epaisseur', label:"Épaisseur du mur (mm)", type:'number', step:'1'},
+    {id:'typeOuverture', label:"Type d'ouverture", type:'select', options:['Coulissante','Oscillo-battante','À la française','À soufflet']},
+    {id:'hauteurAllege', label:"Hauteur d'allège (m)", type:'number', step:'0.01'},
+    {id:'materiau', label:"Matériau", type:'text'}
+  ],
+  "Mur": [
+    {id:'longueur', label:'Longueur (m)', type:'number', step:'0.01'},
+    {id:'hauteur', label:'Hauteur (m)', type:'number', step:'0.01'},
+    {id:'typeMur', label:'Type de mur', type:'select', options:['Porteur','Non porteur']},
+    {id:'materiau', label:'Matériau du mur', type:'text'}
+  ],
+  "Sol": [
+    {id:'largeur', label:'Largeur (m)', type:'number', step:'0.01'},
+    {id:'longueur', label:'Longueur (m)', type:'number', step:'0.01'},
+    {id:'materiau', label:'Matériau du sol', type:'text'}
+  ],
+  "Plafond": [
+    {id:'longueur', label:'Longueur (m)', type:'number', step:'0.01'},
+    {id:'hauteurSous', label:'Hauteur sous plafond (m)', type:'number', step:'0.01'},
+    {id:'materiau', label:'Matériau du plafond', type:'text'},
+    {id:'equipements', label:'Emplacement des luminaires / équipements (notes)', type:'textarea'}
+  ]
+};
+
+/* ========= Variables & DOM ========= */
+const video = document.getElementById('camera');
+const overlay = document.getElementById('overlay');
+const anchorsGroup = document.getElementById('anchors');
+
+let stream = null;
+let isFront = false;
+let currentCategory = 'Porte';
+let anchors = []; // {id, x,y, cat, data}
+let anchorCounter = 0;
+
+/* Modal elements */
+const modal = document.getElementById('modal');
+const fieldsContainer = document.getElementById('fieldsContainer');
+const modalTitle = document.getElementById('modalTitle');
+const modalIcon = document.getElementById('modalIcon');
+const chipPos = document.getElementById('chipPos');
+const form = document.getElementById('form');
+let currentEditingId = null;
+
+/* Start camera */
+async function startCamera(){
+  stopCamera();
+  try {
+    const constraints = { video: { facingMode: isFront ? 'user' : 'environment' } };
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject = stream;
+  } catch (e) {
+    alert('Impossible d\'accéder à la caméra : ' + e.message + '\nHéberge en HTTPS (GitHub Pages) si nécessaire.');
+  }
+}
+function stopCamera(){ if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } }
+startCamera();
+document.getElementById('toggleCam').onclick = ()=>{ isFront=!isFront; startCamera(); };
+
+/* Category buttons */
+document.querySelectorAll('.category-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=> {
+    document.querySelectorAll('.category-btn').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    currentCategory = btn.dataset.cat;
+  });
+});
+
+/* Overlay touch to place anchor */
+overlay.addEventListener('pointerdown', function(ev){
+  // compute svg coordinates (viewBox 1000 x 2000)
+  const rect = overlay.getBoundingClientRect();
+  const x = ((ev.clientX - rect.left) / rect.width) * 1000;
+  const y = ((ev.clientY - rect.top) / rect.height) * 2000;
+  createAnchor(x,y, currentCategory);
+});
+
+/* Create anchor SVG + open modal form */
+function createAnchor(x,y, category, prefill = null){
+  anchorCounter++;
+  const id = 'p' + anchorCounter;
+  const entry = {id, x, y, cat: category, data: prefill || {}};
+  anchors.push(entry);
+  renderAnchors();
+  openFormFor(id);
+}
+
+/* Render anchors */
+function renderAnchors(){
+  anchorsGroup.innerHTML = '';
+  anchors.forEach((a, i)=>{
+    const c = document.createElementNS('http://www.w3.org/2000/svg','g');
+    c.setAttribute('transform', `translate(${a.x}, ${a.y})`);
+    c.setAttribute('data-id', a.id);
+    // circle
+    const circ = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    circ.setAttribute('r', 22);
+    circ.setAttribute('class','anchor');
+    circ.addEventListener('pointerdown', (e)=>{ e.stopPropagation(); openFormFor(a.id); });
+    c.appendChild(circ);
+    // label
+    const t = document.createElementNS('http://www.w3.org/2000/svg','text');
+    t.setAttribute('x', 34); t.setAttribute('y', 8); t.setAttribute('class','anchor-label');
+    t.textContent = a.cat[0] + (i+1);
+    c.appendChild(t);
+    anchorsGroup.appendChild(c);
+  });
+  document.getElementById('listCount').textContent = anchors.length + ' éléments';
+}
+
+/* Open modal form for anchor id */
+function openFormFor(id){
+  const a = anchors.find(x=>x.id===id);
+  if(!a) return;
+  currentEditingId = id;
+  modalTitle.textContent = a.cat + ' — Fiche';
+  modalIcon.textContent = categoryIcon(a.cat);
+  chipPos.textContent = id.toUpperCase();
+  fieldsContainer.innerHTML = '';
+  // build fields
+  const fields = CATEGORY_FIELDS[a.cat] || [];
+  fields.forEach(f=>{
+    let html = '';
+    if(f.type === 'text' || f.type === 'number'){
+      html = `<label for="${f.id}">${f.label}</label>
+              <input name="${f.id}" id="${f.id}" type="${f.type}" ${f.step ? 'step="'+f.step+'"' : ''} value="${a.data[f.id] || ''}">`;
+    } else if(f.type === 'select'){
+      html = `<label for="${f.id}">${f.label}</label>
+              <select name="${f.id}" id="${f.id}">${f.options.map(o=>`<option ${a.data[f.id]===o?'selected':''}>${o}</option>`).join('')}</select>`;
+    } else if(f.type === 'textarea'){
+      html = `<label for="${f.id}">${f.label}</label>
+              <textarea name="${f.id}" id="${f.id}" rows="3">${a.data[f.id] || ''}</textarea>`;
+    } else {
+      html = `<label for="${f.id}">${f.label}</label>
+              <input name="${f.id}" id="${f.id}" type="text" value="${a.data[f.id] || ''}">`;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = html;
+    fieldsContainer.appendChild(wrapper);
+  });
+
+  // show modal
+  modal.classList.remove('hidden');
+}
+
+/* form submit */
+form.addEventListener('submit', function(ev){
+  ev.preventDefault();
+  if(!currentEditingId) return;
+  const a = anchors.find(x=>x.id===currentEditingId);
+  if(!a) return;
+  const fields = CATEGORY_FIELDS[a.cat] || [];
+  fields.forEach(f=>{
+    const el = form.querySelector(`[name="${f.id}"]`);
+    if(!el) return;
+    a.data[f.id] = (el.type === 'number' || f.type === 'number') ? (el.value ? Number(el.value) : null) : el.value;
+  });
+  modal.classList.add('hidden');
+  currentEditingId = null;
+  renderAnchors();
+});
+
+/* cancel */
+document.getElementById('btnCancel').onclick = ()=>{ modal.classList.add('hidden'); currentEditingId = null; };
+
+/* delete anchor */
+document.getElementById('btnDelete').onclick = ()=>{
+  if(!currentEditingId) return;
+  if(!confirm('Supprimer ce relevé ?')) return;
+  anchors = anchors.filter(x=>x.id!==currentEditingId);
+  modal.classList.add('hidden');
+  currentEditingId = null;
+  renderAnchors();
+};
+
+/* clear all */
+document.getElementById('clearAll').onclick = ()=> {
+  if(confirm('Effacer tous les relevés ?')){ anchors = []; renderAnchors(); }
+};
+
+/* help modal */
+const help = document.getElementById('help');
+document.getElementById('btnHelp').onclick = ()=>{ help.classList.remove('hidden'); };
+document.getElementById('closeHelp').onclick = ()=>{ help.classList.add('hidden'); };
+
+/* export JSON */
+document.getElementById('exportJson').onclick = ()=>{
+  const out = {date: new Date().toISOString(), deviceInfo: navigator.userAgent, entries: anchors};
+  const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'releves.json'; a.click();
+};
+
+/* export PDF (simple summary) */
+document.getElementById('exportPdf').onclick = async ()=>{
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({unit:'mm',format:'a4'});
+  doc.setFontSize(14);
+  doc.text('Relevés — ' + new Date().toLocaleString(), 12, 20);
+  doc.setFontSize(11);
+  let y = 30;
+  anchors.forEach((a,i)=>{
+    doc.setFont(undefined,'bold'); doc.text(`${i+1}. ${a.cat} (${a.id})`, 12, y); y += 6;
+    doc.setFont(undefined,'normal');
+    const fields = CATEGORY_FIELDS[a.cat] || [];
+    fields.forEach(f=>{
+      const val = a.data[f.id] !== undefined && a.data[f.id] !== null && a.data[f.id] !== '' ? String(a.data[f.id]) : '—';
+      doc.text(` - ${f.label}: ${val}`, 14, y); y += 6;
+      if(y > 270){ doc.addPage(); y = 20; }
+    });
+    y += 4;
+  });
+  doc.save('releves.pdf');
+};
+
+/* Helper: small icon by category */
+function categoryIcon(cat){
+  switch(cat){
+    case 'Porte': return '🚪';
+    case 'Fenêtre': return '🪟';
+    case 'Mur': return '🧱';
+    case 'Sol': return '🪵';
+    case 'Plafond': return '🔌';
+    default: return '📍';
+  }
+}
+
+/* Keep camera in background playing if needed */
+window.addEventListener('pagehide', ()=> stopCamera());
+window.addEventListener('pageshow', ()=> startCamera());
+
+/* initial render */
+renderAnchors();
+
+</script>
+</body>
+</html>
